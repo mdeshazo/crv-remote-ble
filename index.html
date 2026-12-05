@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>CR-V Remote</title>
+<style>
+  :root { --bg:#0f1115; --card:#191c22; --text:#f2f3f5; --muted:#8b919c; --go:#1f9d55; --stop:#d23b3b; --warn:#e0a526; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,system-ui,sans-serif;
+         padding:env(safe-area-inset-top) 18px calc(env(safe-area-inset-bottom) + 18px); min-height:100vh;
+         display:flex; flex-direction:column; gap:16px; }
+  header { display:flex; justify-content:space-between; align-items:center; padding-top:14px; }
+  h1 { font-size:22px; margin:0; }
+  #conn { font-size:14px; color:var(--muted); display:flex; align-items:center; gap:8px; }
+  #dot { width:10px; height:10px; border-radius:50%; background:#555; }
+  .card { background:var(--card); border-radius:18px; padding:18px; }
+  #state { font-size:34px; font-weight:700; letter-spacing:.5px; }
+  .row { display:flex; justify-content:space-between; margin-top:12px; font-size:18px; }
+  .row span:first-child { color:var(--muted); }
+  #msg { margin-top:12px; font-size:15px; color:var(--muted); min-height:20px; }
+  button { width:100%; border:0; border-radius:22px; color:#fff; font-size:30px; font-weight:700;
+           padding:0; height:120px; position:relative; overflow:hidden; user-select:none; -webkit-user-select:none; }
+  button:disabled { opacity:.35; }
+  #connectBtn { background:#2f6fde; height:72px; font-size:22px; }
+  #startBtn { background:var(--go); }
+  #stopBtn { background:var(--stop); }
+  #fill { position:absolute; left:0; top:0; bottom:0; width:0; background:rgba(255,255,255,.25); }
+  #startBtn span { position:relative; }
+  .hint { text-align:center; color:var(--muted); font-size:13px; margin-top:-8px; }
+  .RUNNING,.ON { color:#3ddc84; } .CRANKING,.IGNITION,.VERIFYING { color:var(--warn); } .OFF { color:var(--text); }
+</style>
+</head>
+<body>
+  <header>
+    <h1>CR-V Remote</h1>
+    <div id="conn"><div id="dot"></div><span id="connText">Not connected</span></div>
+  </header>
+
+  <button id="connectBtn">Connect</button>
+
+  <div class="card">
+    <div id="state" class="OFF">--</div>
+    <div class="row"><span>Battery</span><span id="volts">-- V</span></div>
+    <div class="row"><span>Auto off in</span><span id="left">--</span></div>
+    <div id="msg"></div>
+  </div>
+
+  <button id="startBtn" disabled><div id="fill"></div><span>START</span></button>
+  <div class="hint">Press and hold Start for 1 second</div>
+  <button id="stopBtn" disabled>STOP</button>
+
+<script>
+const SVC  = "7f1d0001-6b2e-4c1a-9d3e-2a5c0f4b8e01";
+const CMD  = "7f1d0002-6b2e-4c1a-9d3e-2a5c0f4b8e01";
+const STAT = "7f1d0003-6b2e-4c1a-9d3e-2a5c0f4b8e01";
+const HOLD_MS = 1000;
+
+const $ = id => document.getElementById(id);
+let device = null, cmdChar = null, statChar = null, manualDisconnect = false;
+
+function setConn(text, color) { $("connText").textContent = text; $("dot").style.background = color; }
+function setControls(on) { $("startBtn").disabled = !on; $("stopBtn").disabled = !on;
+  $("connectBtn").textContent = on ? "Disconnect" : "Connect"; }
+
+function render(json) {
+  let s; try { s = JSON.parse(json); } catch { return; }
+  $("state").textContent = s.st; $("state").className = s.st;
+  $("volts").textContent = s.v == null ? "not wired" : s.v.toFixed(2) + " V";
+  $("left").textContent = (s.st === "ON" || s.st === "RUNNING")
+    ? Math.floor(s.left / 60) + ":" + String(s.left % 60).padStart(2, "0") : "--";
+  $("msg").textContent = s.msg || "";
+}
+
+async function connect() {
+  if (!navigator.bluetooth) { $("msg").textContent = "No Web Bluetooth here. Open this page in Bluefy."; return; }
+  try {
+    if (!device) {
+      device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SVC] }] });
+      device.addEventListener("gattserverdisconnected", onDisconnected);
+    }
+    setConn("Connecting...", "#e0a526");
+    const server = await device.gatt.connect();
+    const svc = await server.getPrimaryService(SVC);
+    cmdChar  = await svc.getCharacteristic(CMD);
+    statChar = await svc.getCharacteristic(STAT);
+    // First encrypted read triggers the iOS pairing PIN prompt the first time
+    const v = await statChar.readValue();
+    render(new TextDecoder().decode(v));
+    statChar.addEventListener("characteristicvaluechanged",
+      e => render(new TextDecoder().decode(e.target.value)));
+    await statChar.startNotifications();
+    manualDisconnect = false;
+    setConn("Connected", "#3ddc84"); setControls(true);
+  } catch (err) {
+    setConn("Not connected", "#555"); setControls(false);
+    $("msg").textContent = "Connect failed: " + err.message;
+  }
+}
+
+function onDisconnected() {
+  setConn("Not connected", "#555"); setControls(false); cmdChar = statChar = null;
+  if (!manualDisconnect) setTimeout(() => { if (device && !device.gatt.connected) connect(); }, 1500);
+}
+
+async function send(cmd) {
+  if (!cmdChar) return;
+  try { await cmdChar.writeValueWithResponse(new TextEncoder().encode(cmd)); }
+  catch (err) { $("msg").textContent = "Send failed: " + err.message; }
+}
+
+$("connectBtn").onclick = () => {
+  if (device && device.gatt.connected) { manualDisconnect = true; device.gatt.disconnect(); }
+  else connect();
+};
+$("stopBtn").onclick = () => { if (navigator.vibrate) navigator.vibrate(40); send("STOP"); };
+
+// Press and hold to start
+let holdStart = 0, raf = 0;
+function holdTick() {
+  const p = Math.min(1, (performance.now() - holdStart) / HOLD_MS);
+  $("fill").style.width = (p * 100) + "%";
+  if (p >= 1) { endHold(); if (navigator.vibrate) navigator.vibrate(80); send("START"); return; }
+  raf = requestAnimationFrame(holdTick);
+}
+function beginHold(e) { e.preventDefault(); if ($("startBtn").disabled) return;
+  holdStart = performance.now(); raf = requestAnimationFrame(holdTick); }
+function endHold() { cancelAnimationFrame(raf); $("fill").style.width = "0"; }
+["touchstart","mousedown"].forEach(ev => $("startBtn").addEventListener(ev, beginHold));
+["touchend","touchcancel","mouseup","mouseleave"].forEach(ev => $("startBtn").addEventListener(ev, endHold));
+</script>
+</body>
+</html>
