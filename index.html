@@ -28,6 +28,9 @@
   #stopBtn { background:var(--stop); }
   #fill { position:absolute; left:0; top:0; bottom:0; width:0; background:rgba(255,255,255,.25); }
   #startBtn span { position:relative; }
+  #tokenCard input { width:100%; font-size:17px; padding:12px; border-radius:10px; border:1px solid #333; background:#0f1115; color:var(--text); margin:10px 0; }
+  #tokenCard button { height:52px; font-size:18px; background:#2f6fde; border-radius:12px; }
+  #changeToken { color:var(--muted); font-size:13px; text-align:center; text-decoration:underline; }
   .hint { text-align:center; color:var(--muted); font-size:13px; margin-top:-8px; }
   .RUNNING,.ON { color:#3ddc84; } .CRANKING,.IGNITION,.VERIFYING { color:var(--warn); } .OFF { color:var(--text); }
 </style>
@@ -37,6 +40,12 @@
     <h1>CR-V Remote</h1>
     <div id="conn"><div id="dot"></div><span id="connText">Not connected</span></div>
   </header>
+
+  <div class="card" id="tokenCard" style="display:none">
+    <div>Enter your command token (API_TOKEN from secrets.h). It's saved on this phone only and never sent over Bluetooth.</div>
+    <input id="tokenInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button id="tokenSave">Save token</button>
+  </div>
 
   <button id="connectBtn">Connect</button>
 
@@ -50,19 +59,43 @@
   <button id="startBtn" disabled><div id="fill"></div><span>START</span></button>
   <div class="hint">Press and hold Start for 1 second</div>
   <button id="stopBtn" disabled>STOP</button>
+  <div id="changeToken">Change token</div>
 
 <script>
 const SVC  = "7f1d0001-6b2e-4c1a-9d3e-2a5c0f4b8e01";
 const CMD  = "7f1d0002-6b2e-4c1a-9d3e-2a5c0f4b8e01";
 const STAT = "7f1d0003-6b2e-4c1a-9d3e-2a5c0f4b8e01";
+const NONCE = "7f1d0004-6b2e-4c1a-9d3e-2a5c0f4b8e01";
 const HOLD_MS = 1000;
 
+// Same SHA-256 / HMAC code as the ESP32's Wi-Fi page
+function sha256(m0){const K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+const r=(x,n)=>(x>>>n)|(x<<(32-n));const H=new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+const l=m0.length,nb=((l+72)>>6)<<6,m=new Uint8Array(nb);m.set(m0);m[l]=0x80;const dv=new DataView(m.buffer);dv.setUint32(nb-4,(l*8)>>>0);dv.setUint32(nb-8,Math.floor(l/0x20000000));
+const W=new Uint32Array(64);for(let i=0;i<nb;i+=64){for(let t=0;t<16;t++)W[t]=dv.getUint32(i+t*4);
+for(let t=16;t<64;t++){const a=W[t-15],b=W[t-2];W[t]=W[t-16]+(r(a,7)^r(a,18)^(a>>>3))+W[t-7]+(r(b,17)^r(b,19)^(b>>>10));}
+let[a,b,c,d,e,f,g,h]=H;for(let t=0;t<64;t++){const t1=(h+(r(e,6)^r(e,11)^r(e,25))+((e&f)^(~e&g))+K[t]+W[t])|0,t2=((r(a,2)^r(a,13)^r(a,22))+((a&b)^(a&c)^(b&c)))|0;h=g;g=f;f=e;e=(d+t1)|0;d=c;c=b;b=a;a=(t1+t2)|0;}
+H[0]+=a;H[1]+=b;H[2]+=c;H[3]+=d;H[4]+=e;H[5]+=f;H[6]+=g;H[7]+=h;}
+const o=new Uint8Array(32),ov=new DataView(o.buffer);for(let i=0;i<8;i++)ov.setUint32(i*4,H[i]);return o;}
+function hmacHex(key,msg){const te=new TextEncoder();let k=te.encode(key);if(k.length>64)k=sha256(k);const kp=new Uint8Array(64);kp.set(k);
+const ip=kp.map(x=>x^0x36),op=kp.map(x=>x^0x5c),mb=te.encode(msg),inner=new Uint8Array(64+mb.length);inner.set(ip);inner.set(mb,64);
+const ih=sha256(inner),outer=new Uint8Array(96);outer.set(op);outer.set(ih,64);return Array.from(sha256(outer),x=>x.toString(16).padStart(2,"0")).join("");}
+
 const $ = id => document.getElementById(id);
-let device = null, cmdChar = null, statChar = null, manualDisconnect = false;
+let device = null, cmdChar = null, statChar = null, nonceChar = null, manualDisconnect = false, busy = false;
+
+// The token is saved in this browser only. It's used to sign commands and never leaves the phone.
+let token = localStorage.getItem("crvToken") || "";
+// Optional one-time setup link: .../#t=TOKEN (the part after # is never sent to the web server)
+const hm = location.hash.match(/t=([^&]+)/);
+if (hm) { token = decodeURIComponent(hm[1]); localStorage.setItem("crvToken", token); history.replaceState(null, "", location.pathname); }
+function showTokenCard(show) { $("tokenCard").style.display = show ? "block" : "none"; }
 
 function setConn(text, color) { $("connText").textContent = text; $("dot").style.background = color; }
-function setControls(on) { $("startBtn").disabled = !on; $("stopBtn").disabled = !on;
+function setControls(on) { const ok = on && !!token && !busy;
+  $("startBtn").disabled = !ok; $("stopBtn").disabled = !(on && !!token);
   $("connectBtn").textContent = on ? "Disconnect" : "Connect"; }
+function connected() { return !!(device && device.gatt.connected && cmdChar); }
 
 function render(json) {
   let s; try { s = JSON.parse(json); } catch { return; }
@@ -70,7 +103,7 @@ function render(json) {
   $("volts").textContent = s.v == null ? "not wired" : s.v.toFixed(2) + " V";
   $("left").textContent = (s.st === "ON" || s.st === "RUNNING")
     ? Math.floor(s.left / 60) + ":" + String(s.left % 60).padStart(2, "0") : "--";
-  $("msg").textContent = s.msg || "";
+  if (!busy) $("msg").textContent = s.msg || "";
 }
 
 async function connect() {
@@ -85,7 +118,7 @@ async function connect() {
     const svc = await server.getPrimaryService(SVC);
     cmdChar  = await svc.getCharacteristic(CMD);
     statChar = await svc.getCharacteristic(STAT);
-    // First encrypted read triggers the iOS pairing PIN prompt the first time
+    nonceChar = await svc.getCharacteristic(NONCE);
     const v = await statChar.readValue();
     render(new TextDecoder().decode(v));
     statChar.addEventListener("characteristicvaluechanged",
@@ -95,25 +128,40 @@ async function connect() {
     setConn("Connected", "#3ddc84"); setControls(true);
   } catch (err) {
     setConn("Not connected", "#555"); setControls(false);
-    $("msg").textContent = "Connect failed: " + err.message;
+    $("msg").textContent = "Connect failed: " + err.message +
+      (/nonce|7f1d0004/i.test(err.message) ? " (ESP32 firmware is older than this page)" : "");
   }
 }
 
 function onDisconnected() {
-  setConn("Not connected", "#555"); setControls(false); cmdChar = statChar = null;
+  setConn("Not connected", "#555"); setControls(false); cmdChar = statChar = nonceChar = null;
   if (!manualDisconnect) setTimeout(() => { if (device && !device.gatt.connected) connect(); }, 1500);
 }
 
+// Signed command: read a one-time code, sign "code:CMD" with the token, send "CMD:code:signature".
 async function send(cmd) {
-  if (!cmdChar) return;
-  try { await cmdChar.writeValueWithResponse(new TextEncoder().encode(cmd)); }
-  catch (err) { $("msg").textContent = "Send failed: " + err.message; }
+  if (!token) { showTokenCard(true); return; }
+  if (!connected() || !nonceChar) return;
+  busy = true; setControls(true);
+  try {
+    const nv = await nonceChar.readValue();
+    const nonce = Array.from(new Uint8Array(nv.buffer, nv.byteOffset, nv.byteLength),
+                             x => x.toString(16).padStart(2, "0")).join("");
+    if (nonce.length !== 32) throw new Error("bad code from ESP32");
+    const mac = hmacHex(token, nonce + ":" + cmd);
+    await cmdChar.writeValueWithResponse(new TextEncoder().encode(cmd + ":" + nonce + ":" + mac));
+    $("msg").textContent = cmd === "START" ? "Start sent" : "Stop sent";
+  } catch (err) { $("msg").textContent = "Send failed: " + err.message; }
+  busy = false; setControls(connected());
 }
 
 $("connectBtn").onclick = () => {
   if (device && device.gatt.connected) { manualDisconnect = true; device.gatt.disconnect(); }
   else connect();
 };
+$("tokenSave").onclick = () => { token = $("tokenInput").value.trim(); localStorage.setItem("crvToken", token);
+  $("tokenInput").value = ""; showTokenCard(!token); setControls(connected()); };
+$("changeToken").onclick = () => showTokenCard(true);
 $("stopBtn").onclick = () => { if (navigator.vibrate) navigator.vibrate(40); send("STOP"); };
 
 // Press and hold to start
@@ -129,6 +177,7 @@ function beginHold(e) { e.preventDefault(); if ($("startBtn").disabled) return;
 function endHold() { cancelAnimationFrame(raf); $("fill").style.width = "0"; }
 ["touchstart","mousedown"].forEach(ev => $("startBtn").addEventListener(ev, beginHold));
 ["touchend","touchcancel","mouseup","mouseleave"].forEach(ev => $("startBtn").addEventListener(ev, endHold));
+showTokenCard(!token);
 </script>
 </body>
 </html>
